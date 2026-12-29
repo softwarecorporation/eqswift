@@ -5,7 +5,8 @@
 //! `build.rs`, no duplication.
 //!
 //! Just annotate your items with `#[eqswift::export]` or `#[derive(eqswift::Record)]`,
-//! call `eqswift::setup!()` once at the top of `lib.rs`, and build.
+//! call `eqswift::setup!()` once at the top of `lib.rs`, and build. A plain Rust
+//! library needs only `eqswift` as a dependency when using `cargo eqswift build`.
 //!
 //! # Quick Start
 //!
@@ -13,28 +14,28 @@
 //! eqswift::setup!();
 //!
 //! #[eqswift::export]
-//! pub fn add(a: u32, b: u32) -> u32 {
-//!     a + b
+//! pub fn multiply(a: u32, b: u32) -> u32 {
+//!     a * b
 //! }
 //!
 //! #[derive(eqswift::Record)]
-//! pub struct Person {
+//! pub struct Guest {
 //!     pub name: String,
 //!     pub age: u32,
 //! }
 //!
 //! #[derive(eqswift::Object)]
-//! pub struct Greeter;
+//! pub struct Host;
 //!
 //! #[eqswift::export]
-//! impl Greeter {
+//! impl Host {
 //!     #[uniffi::constructor]
 //!     pub fn new() -> Self {
 //!         Self
 //!     }
 //!
-//!     pub fn greet(&self, name: String) -> String {
-//!         format!("Hello, {name}!")
+//!     pub fn welcome(&self, guest: Guest) -> String {
+//!         format!("Hello, {}!", guest.name)
 //!     }
 //! }
 //! ```
@@ -83,6 +84,8 @@ pub use uniffi::Error;
 pub use uniffi::Object;
 pub use uniffi::Record;
 
+#[doc(hidden)]
+pub use uniffi as __uniffi;
 #[doc(hidden)]
 pub use uniffi::constructor as __uniffi_constructor;
 #[doc(hidden)]

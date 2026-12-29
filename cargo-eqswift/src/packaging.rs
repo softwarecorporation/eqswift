@@ -1,4 +1,4 @@
-use super::{modulemaps, run, Library};
+use super::{is_ffi, modulemaps, run, Library};
 use anyhow::{bail, Context, Result};
 use clap::Args;
 use std::{collections::BTreeMap, path::PathBuf, process::Command};
@@ -47,7 +47,7 @@ pub fn package(library: &Library, args: PackageArgs) -> Result<()> {
     {
         bail!("Swift package name must be an ASCII identifier; pass --name MyLibrary");
     }
-    if !library.target.crate_types.iter().any(|t| t == "staticlib") {
+    if is_ffi(&library.target) && !library.target.crate_types.iter().any(|t| t == "staticlib") {
         bail!("XCFramework packaging requires [lib] crate-type to include \"staticlib\"");
     }
     match fs_err::symlink_metadata(&args.out_dir) {
@@ -100,7 +100,7 @@ pub fn package(library: &Library, args: PackageArgs) -> Result<()> {
     fs_err::create_dir_all(&generated)?;
     let release = !args.debug;
     for target in &args.targets {
-        library.build(release, Some(target), &[]).with_context(|| format!("building slice {target}; ensure its Xcode SDK and native dependency cross-compilers are installed"))?;
+        library.build(release, Some(target), "staticlib", &[]).with_context(|| format!("building slice {target}; ensure its Xcode SDK and native dependency cross-compilers are installed"))?;
     }
     // Read metadata from the exact archive being shipped, not an unrelated host build.
     library.generate(

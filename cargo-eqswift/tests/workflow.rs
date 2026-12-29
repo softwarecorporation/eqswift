@@ -27,6 +27,287 @@ fn success(command: &mut Command) -> Output {
     output
 }
 
+fn plain_crate() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::create_dir(dir.join("src")).unwrap();
+    std::fs::copy(root().join("Cargo.lock"), dir.join("Cargo.lock")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        format!(
+            r#"[package]
+name = "plain-bridge"
+version = "0.0.0"
+edition = "2021"
+[workspace]
+[features]
+extra = []
+[dependencies]
+eqswift = {{ path = {:?} }}
+"#,
+            root().join("eq-swift")
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        r#"eqswift::setup!();
+
+#[derive(eqswift::Record)]
+pub struct Point { pub x: i32, pub y: i32 }
+
+#[derive(eqswift::Object)]
+pub struct Counter(Point);
+
+#[eqswift::export]
+impl Counter {
+    #[uniffi::constructor]
+    pub fn new(start: Point) -> Self { Self(start) }
+    pub fn sum(&self) -> i32 { self.0.x + self.0.y }
+}
+
+#[derive(Debug, eqswift::Error)]
+pub enum MathError { DivideByZero }
+impl std::fmt::Display for MathError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("divide by zero")
+    }
+}
+
+#[eqswift::export]
+pub fn divide(a: i32, b: i32) -> Result<i32, MathError> {
+    if b == 0 { Err(MathError::DivideByZero) } else { Ok(a / b) }
+}
+
+#[cfg(feature = "extra")]
+pub mod extra {
+    #[derive(eqswift::Enum)]
+    pub enum Choice { Yes, No }
+
+    #[eqswift::export]
+    pub fn extra_export() -> Choice { Choice::Yes }
+}
+"#,
+    )
+    .unwrap();
+    temp
+}
+
+#[test]
+fn zero_config_uses_only_active_uniffi_dependencies() {
+    let temp = plain_crate();
+    let manifest = temp.path().join("Cargo.toml");
+    let base = std::fs::read_to_string(&manifest).unwrap();
+    let check = |dependencies: &str, args: &[&str]| {
+        std::fs::write(&manifest, format!("{base}{dependencies}")).unwrap();
+        success(
+            Command::new("cargo")
+                .current_dir(temp.path())
+                .arg("check")
+                .args(args),
+        );
+    };
+    check(
+        r#"uniffi_alias = { package = "uniffi", version = "=0.32.1" }"#,
+        &["--lib", "--features", "extra"],
+    );
+    let optional = r#"uniffi = { version = "=0.32.1", optional = true }"#;
+    check(optional, &["--lib"]);
+    check(optional, &["--lib", "--features", "uniffi"]);
+    let conditional = r#"[target.'cfg(any())'.dependencies]
+uniffi = "=0.32.1"
+[target.wasm32-unknown-unknown.dependencies]
+uniffi = "=0.32.1"
+[dev-dependencies]
+uniffi = "=0.32.1"
+"#;
+    check(conditional, &["--lib"]);
+    check(conditional, &["--tests"]);
+    check(
+        "[target.'cfg(all())'.dependencies]\nuniffi = \"=0.32.1\"",
+        &["--lib"],
+    );
+}
+
+#[test]
+fn zero_config_preserves_workspace_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[workspace]\nmembers = ['api', 'helper', 'app']\nresolver = '2'\n",
+    )
+    .unwrap();
+    let member = |name: &str, target: &str| {
+        let path = dir.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("lib.rs"), "").unwrap();
+        std::fs::write(
+            path.join("Cargo.toml"),
+            format!("[package]\nname = '{name}'\nversion = '0.0.0'\nedition = '2021'\n{target}\npath = 'lib.rs'\n"),
+        )
+        .unwrap();
+    };
+    member("api", "[lib]\ncrate-type = ['cdylib']");
+    member("helper", "[lib]");
+    member("app", "[[example]]\nname = 'demo'\ncrate-type = ['cdylib']");
+    let fails = |args: &[&str], expected: &str| {
+        let output = cli()
+            .current_dir(dir)
+            .env("CARGO_TARGET_DIR", dir.join("target"))
+            .args(args)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && error.contains(expected),
+            "{error}"
+        );
+    };
+    // Explicit FFI libraries still take precedence and `swift` must not build them.
+    fails(&["swift"], "compiled library not found");
+    fails(
+        &["swift", "--package", "app"],
+        "needs a Rust library target",
+    );
+    #[cfg(target_os = "macos")]
+    fails(
+        &["package", "--targets", "aarch64-apple-darwin"],
+        "include \"staticlib\"",
+    );
+    member("api", "[lib]\ncrate-type = ['rlib']");
+    fails(&["swift"], "select a library with --package");
+}
+
+#[test]
+fn zero_config_build_and_swift() {
+    let temp = plain_crate();
+    let dir = temp.path();
+    let out = dir.join("bindings");
+    let target = dir.join("target");
+    let lib = target.join("debug");
+    let dylib = lib.join(format!("libplain_bridge{}", std::env::consts::DLL_SUFFIX));
+    let archive = lib.join("libplain_bridge.a");
+    let manifest = std::fs::read(dir.join("Cargo.toml")).unwrap();
+    for (args, library) in [
+        (&["swift"][..], &dylib),
+        (
+            &["build", "--static", "--features", "extra", "--locked"][..],
+            &archive,
+        ),
+    ] {
+        let output = success(
+            cli()
+                .current_dir(dir)
+                .env("CARGO_TARGET_DIR", &target)
+                .args(args)
+                .arg("--out-dir")
+                .arg(&out),
+        );
+        assert!(dylib.is_file() && archive.is_file());
+        assert!(String::from_utf8_lossy(&output.stderr)
+            .contains(library.file_name().unwrap().to_str().unwrap()));
+        let swift = std::fs::read_to_string(out.join("plain_bridge.swift")).unwrap();
+        assert!(swift.contains("open class Counter"));
+        assert_eq!(
+            swift.contains("public func extraExport"),
+            args.contains(&"extra")
+        );
+        assert!(std::fs::read_to_string(out.join("module.modulemap"))
+            .unwrap()
+            .contains("module plain_bridgeFFI"));
+        #[cfg(target_os = "macos")]
+        link_swift(dir, &out, library);
+        std::fs::remove_file(&dylib).unwrap();
+        std::fs::remove_file(&archive).unwrap();
+    }
+    assert_eq!(manifest, std::fs::read(dir.join("Cargo.toml")).unwrap());
+}
+
+#[cfg(target_os = "macos")]
+fn link_swift(dir: &Path, out: &Path, library: &Path) {
+    let main = dir.join("main.swift");
+    let executable = dir.join("Consumer");
+    std::fs::write(
+        &main,
+        r#"let counter = Counter(start: Point(x: 2, y: 3))
+print(counter.sum(), try divide(a: 7, b: 2))
+do { _ = try divide(a: 1, b: 0) } catch is MathError { print("caught MathError") }
+"#,
+    )
+    .unwrap();
+    success(
+        Command::new("swiftc")
+            .args(["-j", "2", "-gnone", "-I"])
+            .arg(out)
+            .arg(out.join("plain_bridge.swift"))
+            .arg(&main)
+            .arg(library)
+            .args(["-Xlinker", "-rpath", "-Xlinker"])
+            .arg(library.parent().unwrap())
+            .arg("-o")
+            .arg(&executable),
+    );
+    let linked = success(Command::new("otool").arg("-L").arg(&executable));
+    assert_eq!(
+        String::from_utf8_lossy(&linked.stdout).contains("libplain_bridge.dylib"),
+        library.ends_with("libplain_bridge.dylib")
+    );
+    let output = success(&mut Command::new(&executable));
+    assert_eq!(output.stdout, b"5 3\ncaught MathError\n");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn zero_config_host_package() {
+    let temp = plain_crate();
+    let dir = temp.path();
+    let host = format!("{}-apple-darwin", std::env::consts::ARCH);
+    success(cli().current_dir(dir).args([
+        "package",
+        "--debug",
+        "--targets",
+        &host,
+        "--name",
+        "Bridge",
+        "--out-dir",
+        "Bridge",
+    ]));
+    std::fs::write(
+        dir.join("Package.swift"),
+        r#"// swift-tools-version:5.9
+import PackageDescription
+let package = Package(
+    name: "App", platforms: [.macOS(.v13)],
+    dependencies: [.package(path: "Bridge")],
+    targets: [.executableTarget(name: "Consumer", dependencies: ["Bridge"])]
+)
+"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("Sources/Consumer")).unwrap();
+    std::fs::write(
+        dir.join("Sources/Consumer/main.swift"),
+        "import Bridge\nprint(try divide(a: 30, b: 5))\n",
+    )
+    .unwrap();
+    let output = success(Command::new("swift").current_dir(dir).args([
+        "run",
+        "-j",
+        "2",
+        "-c",
+        "release",
+        "-Xswiftc",
+        "-gnone",
+        "-Xswiftc",
+        "-num-threads",
+        "-Xswiftc",
+        "2",
+        "Consumer",
+    ]));
+    assert_eq!(output.stdout, b"6\n");
+}
+
 #[test]
 fn downstream_without_bindgen_binary() {
     let temp = tempfile::tempdir().unwrap();
