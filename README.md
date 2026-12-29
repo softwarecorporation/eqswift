@@ -18,6 +18,19 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin \
 
 ### 2. Configure your Rust library
 
+**From this checkout (unreleased):** install the matching CLI with `cargo install --locked --path cargo-eqswift` from the repository root. A normal `cargo new --lib` project needs just one dependency:
+
+```toml
+[dependencies]
+eqswift = { path = "/path/to/eqswift/eq-swift" }
+```
+
+Call `eqswift::setup!()` once at the crate root. It supplies the `::uniffi` paths used by generated code unless Cargo already provides `uniffi` to that target. No `[lib]` section is needed. `cargo eqswift build` requests a dynamic library and a static archive from Cargo, and `cargo eqswift package` requests a static archive per slice, without editing your manifest.
+
+If your crate already declares `extern crate uniffi_alias as uniffi;` for a renamed dependency, call `eqswift::setup!(existing_uniffi);` instead. This keeps your alias and your own root modules, including `deps`, intact.
+
+**For the published 0.2.0 crates**, keep the explicit configuration below. This also works with the checkout:
+
 ```toml
 [package]
 name = "my-rust-api"
@@ -32,7 +45,9 @@ eqswift = "0.2.0"
 uniffi = "=0.32.1"
 ```
 
-UniFFI must be a direct dependency because its macros emit `::uniffi` paths. `cargo-eqswift` owns the generator, so your library needs no `uniffi-bindgen` binary or `cli` feature. The CLI uses UniFFI 0.32.1. Keep your runtime compatible with that generator.
+`cargo-eqswift` owns the generator, so your library needs no `uniffi-bindgen` binary or `cli` feature. The CLI uses UniFFI 0.32.1. Keep your runtime compatible with that generator.
+
+The package includes eqswift's own `Person`, `Greeter`, `add` and `version` exports. Use different names for your API to avoid duplicate Swift declarations.
 
 ```rust
 // src/lib.rs
@@ -44,21 +59,21 @@ pub fn greet(name: String) -> String {
 }
 
 #[derive(eqswift::Record)]
-pub struct Person {
+pub struct Guest {
     pub name: String,
     pub age: u32,
 }
 
 #[derive(eqswift::Object)]
-pub struct Greeter;
+pub struct Host;
 
 #[eqswift::export]
-impl Greeter {
+impl Host {
     #[uniffi::constructor]
     pub fn new() -> Self { Self }
 
-    pub fn greet_person(&self, person: Person) -> String {
-        format!("Hello, {}! You are {} years old.", person.name, person.age)
+    pub fn welcome(&self, guest: Guest) -> String {
+        format!("Hello, {}! You are {} years old.", guest.name, guest.age)
     }
 }
 ```
@@ -105,8 +120,8 @@ targets: [
 import MyRustAPI
 
 print(greet(name: "香港 🦀"))
-let person = Person(name: "Alice", age: 30)
-print(Greeter().greetPerson(person: person))
+let guest = Guest(name: "Alice", age: 30)
+print(Host().welcome(guest: guest))
 ```
 
 The generated package uses a local SwiftPM binary target, not unsafe linker flags, `DYLD_LIBRARY_PATH`, or consumer-side Cargo commands. Keep the generated `Package.swift`, `Sources`, and `Artifacts` together. Remote ZIP hosting, checksums, signing, notarization, and publication are not automated.
@@ -117,7 +132,8 @@ The generated package uses a local SwiftPM binary target, not unsafe linker flag
 - `package --targets aarch64-apple-darwin`: package a subset of supported targets. Consumers can build only for included architectures and platforms.
 - `package --debug`: use debug Rust libraries.
 - `cargo eqswift build`: build the selected library and emit raw Swift bindings. Works on Linux and macOS without Xcode.
-- `cargo eqswift swift`: emit raw bindings from existing artifacts. `--release`, `--target`, `--static`, and `--out-dir` select the input and output. `--static` prefers an archive; it does not create an XCFramework.
+- `cargo eqswift swift`: emit raw bindings from existing artifacts. In this checkout, if no artifact exists for a plain `lib` or `rlib`, this command builds it first. Use `build` to refresh stale binaries or change features. `--release`, `--target`, `--static`, and `--out-dir` select the input and output. `--static` prefers an archive; it does not create an XCFramework.
+- `build` and `swift` use the target selected by `--target`, `CARGO_BUILD_TARGET`, or Cargo's `build.target`, in that order. If the configuration lists several targets, select one with `--target`.
 - All three commands accept `--manifest-path`, `--package`, `--features feature1,feature2`, `--no-default-features`, `--locked`, and `--config path/to/uniffi.toml`.
 - `build -- <cargo arguments>` passes additional arguments to Cargo. Use the named eqswift options for target/profile/features so artifact lookup matches the build.
 
@@ -154,8 +170,8 @@ cargo eqswift build --manifest-path examples/demo/Cargo.toml --out-dir target/de
 
 - **Missing Rust targets:** run the exact `rustup target add ...` command printed by eqswift, using the active toolchain.
 - **Xcode unavailable:** install full Xcode, accept its license, and select its developer directory with `xcode-select`. Command Line Tools alone cannot create XCFrameworks.
-- **Ambiguous workspace:** pass `--package`. Dependency crates are never guessed as the workspace library.
-- **Missing static archive:** include `staticlib` in `[lib].crate-type`.
+- **Ambiguous workspace:** pass `--package`. In a virtual workspace, the checkout prefers members that explicitly declare `cdylib` or `staticlib` before considering plain libraries. Non-member dependencies are never selected.
+- **Missing static archive:** if you declare `cdylib` explicitly, include `staticlib` in `[lib].crate-type` to package the library.
 - **Binding metadata/version error:** use UniFFI compatible with the CLI's 0.32.1 generator. Do not mix generated sources from different builds.
 - **Different interfaces between targets:** remove platform-specific exported APIs or produce separate packages for those platforms.
 - **Output already exists:** choose a new `--out-dir`. eqswift never overwrites an existing package.
@@ -177,6 +193,8 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --features cli -- -D warnings
 cargo test --locked --workspace --features cli
 ```
+
+`cargo test -p cargo-eqswift --test workflow zero_config` checks a plain downstream crate and conditional UniFFI dependencies. On macOS it also runs Swift callers against the dynamic library, static archive and a host-only Swift package. This subset needs full Xcode and only the host Rust target.
 
 On macOS, install all five Rust targets first. `cargo test -p cargo-eqswift --test workflow` packages the real demo without a bindgen binary, moves its output, and runs a separate SwiftPM consumer. It also builds that consumer with Xcode for generic iOS device and simulator destinations without signing. Set `EQSWIFT_TEST_SIMULATOR` to an already booted simulator UUID to run the consumer inside that simulator as well. CI installs the targets and runs the packaging tests.
 

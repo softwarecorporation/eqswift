@@ -63,22 +63,16 @@ This is a Cargo workspace with three crates:
 
 - **No UDL files.** The project uses UniFFI's proc-macro mode exclusively.
 - **No build.rs.** Everything is driven by proc macros at compile time.
-- **Library crate-type:** `cdylib`, `staticlib`, `rlib` (required for FFI).
+- **Library crate-type:** Keep `cdylib`, `staticlib`, `rlib` on `eqswift` itself. For plain downstream libraries, `cargo eqswift build` requests `cdylib,staticlib` and `package` requests `staticlib` via `cargo rustc`. Explicit FFI crate types still use `cargo build`.
 - **Proc-macro re-exports:** `eqswift::Record`, `eqswift::Object`, `eqswift::Enum`, `eqswift::Error` are just re-exports of `uniffi::Record`, `uniffi::Object`, etc. This lets users write `#[derive(eqswift::Record)]` instead of `#[derive(uniffi::Record)]`.
 - **Standalone binary:** `uniffi-bindgen` requires the eqswift `cli` feature. `cargo-eqswift` embeds its own generator; downstream crates need no bindgen binary.
 - **cargo subcommand:** `cargo-eqswift`. Install with `cargo install --path cargo-eqswift`.
 
-## Important: UniFFI must be a direct dependency
+## Downstream UniFFI dependency
 
-Downstream crates using `eqswift` must also add `uniffi` as a direct dependency:
+With this checkout, downstream crates can depend on `eqswift` alone. Call `eqswift::setup!()` at the crate root. It supplies the `::uniffi` paths used by UniFFI's macros only when Cargo has not passed an active `uniffi` dependency to the compiler. Keep both paths working, including `#[uniffi::constructor]`.
 
-```toml
-[dependencies]
-eqswift = "0.1"
-uniffi = "0.32"
-```
-
-This is because UniFFI's proc-macros (`#[uniffi::export]`, `#[uniffi::constructor]`, `uniffi::setup_scaffolding!()`) emit code that references `::uniffi::...` paths, which can only be resolved when `uniffi` is a direct dependency of the consuming crate.
+Run `cargo test -p cargo-eqswift --test workflow zero_config` for downstream dependency selection, raw generation, and (on macOS) dynamic and static Swift linking.
 
 ## Adding New Macros
 

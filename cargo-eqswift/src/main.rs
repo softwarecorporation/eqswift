@@ -46,7 +46,7 @@ struct SourceArgs {
 
 #[derive(Subcommand)]
 enum EqswiftCmd {
-    /// Generate raw bindings from an already compiled library.
+    /// Generate raw bindings; build a plain Rust library if its FFI artifacts are missing.
     Swift {
         #[arg(long)]
         release: bool,
@@ -83,17 +83,20 @@ fn main() -> Result<()> {
             out_dir,
             target,
             static_link,
-        } => library.generate_raw(release, &out_dir, target.as_deref(), static_link),
+        } => library.generate_raw(release, &out_dir, target.as_deref(), static_link, None),
         EqswiftCmd::Build {
             release,
             out_dir,
             target,
             static_link,
             cargo_args,
-        } => {
-            library.build(release, target.as_deref(), &cargo_args)?;
-            library.generate_raw(release, &out_dir, target.as_deref(), static_link)
-        }
+        } => library.generate_raw(
+            release,
+            &out_dir,
+            target.as_deref(),
+            static_link,
+            Some(&cargo_args),
+        ),
         EqswiftCmd::Package(args) => packaging::package(&library, args),
     }
 }
@@ -103,6 +106,21 @@ struct Library {
     metadata: Metadata,
     package: Package,
     target: Target,
+}
+
+fn is_ffi(target: &Target) -> bool {
+    target
+        .kind
+        .iter()
+        .any(|k| k == "cdylib" || k == "staticlib")
+}
+
+fn library_target(package: &Package) -> Option<&Target> {
+    // Examples can also have library crate_types, but cannot be built with --lib.
+    package
+        .targets
+        .iter()
+        .find(|t| is_ffi(t) || t.kind.iter().any(|k| k == "lib" || k == "rlib"))
 }
 
 impl Library {
@@ -123,13 +141,6 @@ impl Library {
             command.other_options(vec!["--locked".into()]);
         }
         let metadata = command.exec().context("failed to run cargo metadata")?;
-        let is_library = |p: &&Package| {
-            p.targets.iter().any(|t| {
-                t.crate_types
-                    .iter()
-                    .any(|k| k == "cdylib" || k == "staticlib")
-            })
-        };
         let members: Vec<_> = metadata
             .packages
             .iter()
@@ -144,32 +155,30 @@ impl Library {
         } else if let Some(root) = metadata.root_package() {
             root
         } else {
-            let candidates: Vec<_> = members.into_iter().filter(is_library).collect();
+            let mut candidates: Vec<_> = members
+                .into_iter()
+                .filter_map(|p| library_target(p).map(|t| (p, t)))
+                .collect();
+            // Don't make an existing FFI workspace ambiguous because it also has helper crates.
+            if candidates.iter().any(|(_, t)| is_ffi(t)) {
+                candidates.retain(|(_, t)| is_ffi(t));
+            }
             if candidates.len() != 1 {
                 bail!(
                     "select a library with --package; workspace candidates: {}",
                     candidates
                         .iter()
-                        .map(|p| p.name.as_str())
+                        .map(|(p, _)| p.name.as_str())
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
             }
-            candidates[0]
+            candidates[0].0
         }
         .clone();
-        let target = package
-            .targets
-            .iter()
-            .find(|t| {
-                t.crate_types
-                    .iter()
-                    .any(|k| k == "cdylib" || k == "staticlib")
-            })
+        let target = library_target(&package)
             .cloned()
-            .context(
-                "selected package needs [lib] crate-type = [\"staticlib\", \"cdylib\", \"rlib\"]",
-            )?;
+            .context("selected package needs a Rust library target (e.g. src/lib.rs)")?;
         Ok(Self {
             args,
             metadata,
@@ -178,10 +187,20 @@ impl Library {
         })
     }
 
-    fn build(&self, release: bool, target: Option<&str>, extra: &[String]) -> Result<()> {
+    fn build(
+        &self,
+        release: bool,
+        target: Option<&str>,
+        inferred_types: &str,
+        extra: &[String],
+    ) -> Result<()> {
         let mut command = Command::new("cargo");
+        if is_ffi(&self.target) {
+            command.arg("build");
+        } else {
+            command.args(["rustc", "--crate-type", inferred_types]);
+        }
         command
-            .arg("build")
             .arg("--lib")
             .arg("--manifest-path")
             .arg(&self.package.manifest_path)
@@ -244,14 +263,41 @@ impl Library {
         out: &Path,
         target: Option<&str>,
         static_link: bool,
+        build_args: Option<&[String]>,
     ) -> Result<()> {
-        let suffixes = if static_link {
-            vec![".a", ".lib", ".dylib", ".so", ".dll"]
+        let config = cargo_config2::Config::load()?;
+        // A default host build omits the triple directory. An explicitly
+        // configured host build includes it, just like a cross compilation.
+        let targets = if target.is_some() || config.build.target.is_some() {
+            config.build_target_for_config(target)?
         } else {
-            vec![".dylib", ".so", ".dll", ".a", ".lib"]
+            Vec::new()
         };
-        let artifact = suffixes.into_iter().map(|s| self.artifact(release, target, s))
-            .find(|p| p.exists()).context("compiled library not found; run `cargo eqswift build` with the same target/profile first")?;
+        let artifact_target = match targets.as_slice() {
+            [] => None,
+            [only] => Some(only.triple()),
+            _ => bail!("multiple Cargo targets configured; select one with --target"),
+        };
+        let suffixes = if static_link {
+            [".a", ".lib", ".dylib", ".so", ".dll"]
+        } else {
+            [".dylib", ".so", ".dll", ".a", ".lib"]
+        };
+        let find = || {
+            suffixes
+                .into_iter()
+                .map(|s| self.artifact(release, artifact_target, s))
+                .find(|p| p.is_file())
+        };
+        if build_args.is_some() || (!is_ffi(&self.target) && find().is_none()) {
+            self.build(
+                release,
+                target,
+                "cdylib,staticlib",
+                build_args.unwrap_or_default(),
+            )?;
+        }
+        let artifact = find().context("compiled library not found; run `cargo eqswift build` with the same target/profile first")?;
         self.generate(&artifact, out)?;
         fs_err::write(out.join("module.modulemap"), modulemaps(out)?)?;
         eprintln!("✓ Generated Swift bindings in {}\n  Library: {}\n  For a distributable Swift package use `cargo eqswift package` on macOS.", out.display(), artifact.display());
