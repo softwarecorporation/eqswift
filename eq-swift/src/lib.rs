@@ -84,14 +84,16 @@ pub use uniffi::Error;
 pub use uniffi::Object;
 pub use uniffi::Record;
 
-#[doc(hidden)]
-pub use uniffi as __uniffi;
+// Generated code addresses helpers through `::uniffi`, including `::uniffi::deps`.
+// Let setup! alias this crate without importing helpers into the consumer's root.
 #[doc(hidden)]
 pub use uniffi::constructor as __uniffi_constructor;
 #[doc(hidden)]
 pub use uniffi::export as __uniffi_export;
 #[doc(hidden)]
 pub use uniffi::setup_scaffolding;
+#[doc(hidden)]
+pub use uniffi::*;
 
 extern crate self as eqswift;
 

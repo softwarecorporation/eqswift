@@ -45,6 +45,7 @@ pub fn export(args: TokenStream, input: TokenStream) -> TokenStream {
 /// Expands to `uniffi::setup_scaffolding!()`. Call **once** at the top of your
 /// crate root (`lib.rs`) before any exported items. If the current target has no
 /// direct `uniffi` dependency, this also supplies UniFFI's `::uniffi` paths.
+/// Use `setup!(existing_uniffi)` if you declared your own `extern crate ... as uniffi`.
 ///
 /// ```ignore
 /// eqswift::setup!();
@@ -53,15 +54,15 @@ pub fn export(args: TokenStream, input: TokenStream) -> TokenStream {
 /// pub fn add(a: u32, b: u32) -> u32 { a + b }
 /// ```
 #[proc_macro]
-pub fn setup(_input: TokenStream) -> TokenStream {
-    // Keep imports private instead of adding the whole UniFFI API to eqswift.
-    // `::uniffi::deps::trace!` needs `deps` resolved before glob expansion finishes.
-    let alias = (!has_uniffi()).then(|| {
-        quote! {
-            extern crate self as uniffi;
-            use ::eqswift::__uniffi::{deps, *};
+pub fn setup(input: TokenStream) -> TokenStream {
+    let alias = match input.to_string().as_str() {
+        "" if !has_uniffi() => quote! { extern crate eqswift as uniffi; },
+        "" | "existing_uniffi" => quote! {},
+        _ => {
+            return quote! { compile_error!("expected setup!() or setup!(existing_uniffi)"); }
+                .into();
         }
-    });
+    };
     quote! {
         #alias
         ::eqswift::setup_scaffolding!();

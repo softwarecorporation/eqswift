@@ -27,6 +27,8 @@ eqswift = { path = "/path/to/eqswift/eq-swift" }
 
 Call `eqswift::setup!()` once at the crate root. It supplies the `::uniffi` paths used by generated code unless Cargo already provides `uniffi` to that target. No `[lib]` section is needed. `cargo eqswift build` requests a dynamic library and a static archive from Cargo, and `cargo eqswift package` requests a static archive per slice, without editing your manifest.
 
+If your crate already declares `extern crate uniffi_alias as uniffi;` for a renamed dependency, call `eqswift::setup!(existing_uniffi);` instead. This keeps your alias and your own root modules, including `deps`, intact.
+
 **For the published 0.2.0 crates**, keep the explicit configuration below. This also works with the checkout:
 
 ```toml
@@ -131,6 +133,7 @@ The generated package uses a local SwiftPM binary target, not unsafe linker flag
 - `package --debug`: use debug Rust libraries.
 - `cargo eqswift build`: build the selected library and emit raw Swift bindings. Works on Linux and macOS without Xcode.
 - `cargo eqswift swift`: emit raw bindings from existing artifacts. In this checkout, if no artifact exists for a plain `lib` or `rlib`, this command builds it first. Use `build` to refresh stale binaries or change features. `--release`, `--target`, `--static`, and `--out-dir` select the input and output. `--static` prefers an archive; it does not create an XCFramework.
+- `build` and `swift` use the target selected by `--target`, `CARGO_BUILD_TARGET`, or Cargo's `build.target`, in that order. If the configuration lists several targets, select one with `--target`.
 - All three commands accept `--manifest-path`, `--package`, `--features feature1,feature2`, `--no-default-features`, `--locked`, and `--config path/to/uniffi.toml`.
 - `build -- <cargo arguments>` passes additional arguments to Cargo. Use the named eqswift options for target/profile/features so artifact lookup matches the build.
 

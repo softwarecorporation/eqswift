@@ -265,6 +265,19 @@ impl Library {
         static_link: bool,
         build_args: Option<&[String]>,
     ) -> Result<()> {
+        let config = cargo_config2::Config::load()?;
+        // A default host build omits the triple directory. An explicitly
+        // configured host build includes it, just like a cross compilation.
+        let targets = if target.is_some() || config.build.target.is_some() {
+            config.build_target_for_config(target)?
+        } else {
+            Vec::new()
+        };
+        let artifact_target = match targets.as_slice() {
+            [] => None,
+            [only] => Some(only.triple()),
+            _ => bail!("multiple Cargo targets configured; select one with --target"),
+        };
         let suffixes = if static_link {
             [".a", ".lib", ".dylib", ".so", ".dll"]
         } else {
@@ -273,7 +286,7 @@ impl Library {
         let find = || {
             suffixes
                 .into_iter()
-                .map(|s| self.artifact(release, target, s))
+                .map(|s| self.artifact(release, artifact_target, s))
                 .find(|p| p.is_file())
         };
         if build_args.is_some() || (!is_ffi(&self.target) && find().is_none()) {

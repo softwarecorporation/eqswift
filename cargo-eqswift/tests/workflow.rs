@@ -53,6 +53,8 @@ eqswift = {{ path = {:?} }}
         dir.join("src/lib.rs"),
         r#"eqswift::setup!();
 
+mod deps {}
+
 #[derive(eqswift::Record)]
 pub struct Point { pub x: i32, pub y: i32 }
 
@@ -107,10 +109,20 @@ fn zero_config_uses_only_active_uniffi_dependencies() {
                 .args(args),
         );
     };
-    check(
-        r#"uniffi_alias = { package = "uniffi", version = "=0.32.1" }"#,
-        &["--lib", "--features", "extra"],
-    );
+    let renamed = r#"uniffi_alias = { package = "uniffi", version = "=0.32.1" }"#;
+    check(renamed, &["--lib", "--features", "extra"]);
+    let lib = temp.path().join("src/lib.rs");
+    let original = std::fs::read_to_string(&lib).unwrap();
+    std::fs::write(
+        &lib,
+        original.replace(
+            "eqswift::setup!();",
+            "extern crate uniffi_alias as uniffi;\neqswift::setup!(existing_uniffi);",
+        ),
+    )
+    .unwrap();
+    check(renamed, &["--lib"]);
+    std::fs::write(lib, original).unwrap();
     let optional = r#"uniffi = { version = "=0.32.1", optional = true }"#;
     check(optional, &["--lib"]);
     check(optional, &["--lib", "--features", "uniffi"]);
@@ -185,7 +197,15 @@ fn zero_config_build_and_swift() {
     let dir = temp.path();
     let out = dir.join("bindings");
     let target = dir.join("target");
-    let lib = target.join("debug");
+    let host = success(Command::new("rustc").args(["--print", "host-tuple"]));
+    let host = std::str::from_utf8(&host.stdout).unwrap().trim();
+    let lib = target.join(host).join("debug");
+    std::fs::create_dir(dir.join(".cargo")).unwrap();
+    std::fs::write(
+        dir.join(".cargo/config.toml"),
+        format!("[build]\ntarget = '{host}'\n"),
+    )
+    .unwrap();
     let dylib = lib.join(format!("libplain_bridge{}", std::env::consts::DLL_SUFFIX));
     let archive = lib.join("libplain_bridge.a");
     let manifest = std::fs::read(dir.join("Cargo.toml")).unwrap();
